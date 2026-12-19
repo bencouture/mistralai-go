@@ -76,8 +76,10 @@ const (
 
 // ReasoningEffort values for ChatCompletionRequest.ReasoningEffort.
 const (
-	ReasoningEffortHigh = "high"
-	ReasoningEffortNone = "none"
+	ReasoningEffortLow    = "low"
+	ReasoningEffortMedium = "medium"
+	ReasoningEffortHigh   = "high"
+	ReasoningEffortNone   = "none"
 )
 
 // PredictionTypeContent is the only prediction type the API accepts.
@@ -127,7 +129,7 @@ type ChatCompletionRequest struct {
 	// PromptMode toggles the reasoning system prompt (PromptModeReasoning).
 	PromptMode string `json:"prompt_mode,omitempty"`
 	// ReasoningEffort controls reasoning traces on reasoning models
-	// (ReasoningEffortHigh or ReasoningEffortNone).
+	// Supported levels depend on the model.
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 	// PromptCacheKey enables prompt caching: requests sharing the same key and
 	// prompt prefix reuse computed tokens at reduced input cost.
@@ -214,13 +216,13 @@ func (r ChatCompletionResponse) FirstText() (string, error) {
 			}
 		}
 	case nil:
-		return "", fmt.Errorf("mistral: chat response has empty content")
+		return "", ErrEmptyContent
 	default:
 		return "", fmt.Errorf("mistral: chat response has unsupported content type %T", value)
 	}
 	text := strings.TrimSpace(content.String())
 	if text == "" {
-		return "", fmt.Errorf("mistral: chat response has empty content")
+		return "", ErrEmptyContent
 	}
 	return text, nil
 }

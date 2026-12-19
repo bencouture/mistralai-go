@@ -8,6 +8,9 @@ import (
 	"strings"
 )
 
+// ErrEmptyContent means the assistant returned no visible text.
+var ErrEmptyContent = errors.New("mistral: chat response has empty content")
+
 // ErrInvalidRequest wraps every client-side (pre-flight) validation error, so
 // callers can detect them with errors.Is(err, ErrInvalidRequest) instead of
 // matching message text. It is never returned for API-side rejections; those

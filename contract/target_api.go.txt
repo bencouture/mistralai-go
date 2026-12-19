@@ -4,7 +4,7 @@ import (
 	"context"
 	"os"
 
-	mistralai "github.com/kaatinga/mistralai-go"
+	mistralai "github.com/bencouture/mistralai-go"
 )
 
 func chat(client *mistralai.Client, ctx context.Context) error {

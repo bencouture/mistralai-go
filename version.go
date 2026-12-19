@@ -2,7 +2,7 @@ package mistralai
 
 import "runtime/debug"
 
-const modulePath = "github.com/kaatinga/mistralai-go"
+const modulePath = "github.com/bencouture/mistralai-go"
 
 func moduleVersion() string {
 	info, ok := debug.ReadBuildInfo()

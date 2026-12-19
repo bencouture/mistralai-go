@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	mistralai "github.com/kaatinga/mistralai-go"
+	mistralai "github.com/bencouture/mistralai-go"
 )
 
 func ExampleClient_ChatCompletion() {

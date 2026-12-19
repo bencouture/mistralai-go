@@ -170,3 +170,26 @@ func TestChatCompletion_zeroValueFieldsOmitted(t *testing.T) {
 		}
 	}
 }
+
+func TestFirstTextReasoning(t *testing.T) {
+	for _, tc := range []struct{ content, want string }{
+		{`"Invoice 42"`, "Invoice 42"},
+		{`[{"type":"thinking","thinking":[{"type":"text","text":"private"}]},{"type":"text","text":"Invoice "},{"type":"unknown","text":"ignore"},{"type":"text","text":"42"}]`, "Invoice 42"},
+		{`[{"type":"thinking","text":"private"}]`, ""},
+		{`[]`, ""},
+		{`null`, ""},
+	} {
+		var response ChatCompletionResponse
+		if err := json.Unmarshal([]byte(`{"choices":[{"message":{"role":"assistant","content":`+tc.content+`}}]}`), &response); err != nil {
+			t.Fatal(err)
+		}
+		got, err := response.FirstText()
+		var wantErr error
+		if tc.want == "" {
+			wantErr = ErrEmptyContent
+		}
+		if got != tc.want || !errors.Is(err, wantErr) {
+			t.Errorf("content=%s got=%q err=%v", tc.content, got, err)
+		}
+	}
+}

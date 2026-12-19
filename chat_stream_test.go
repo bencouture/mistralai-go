@@ -125,3 +125,20 @@ func TestChatCompletionStream_rejectsOversizedEvents(t *testing.T) {
 		}
 	})
 }
+
+func TestAccumulateMixedChunks(t *testing.T) {
+	const events = `data: {"choices":[{"delta":{"content":[{"type":"thinking","text":"private"},{"type":"text","text":"Invoice "}]}}]}
+
+data: {"choices":[{"delta":{"content":"4"}}]}
+
+data: {"choices":[{"delta":{"content":[{"type":"unknown","text":"ignore"},{"type":"text","text":"2"}]}}]}
+
+data: [DONE]
+
+`
+	stream := &ChatCompletionStream{reader: bufio.NewReader(strings.NewReader(events))}
+	got, _, err := stream.Accumulate()
+	if err != nil || got != "Invoice 42" {
+		t.Fatalf("text=%q err=%v", got, err)
+	}
+}

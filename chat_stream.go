@@ -212,8 +212,17 @@ func (s *ChatCompletionStream) Accumulate() (string, ChatCompletionStreamEvent, 
 		}
 		last = event
 		for _, choice := range event.Choices {
-			if content, ok := choice.Delta.Content.(string); ok {
+			switch content := choice.Delta.Content.(type) {
+			case string:
 				text.WriteString(content)
+			case []any:
+				for _, block := range content {
+					part, _ := block.(map[string]any)
+					if part["type"] == ContentPartText {
+						value, _ := part["text"].(string)
+						text.WriteString(value)
+					}
+				}
 			}
 		}
 	}

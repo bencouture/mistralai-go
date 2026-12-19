@@ -1,5 +1,9 @@
 # mistralai-go
 
+This independent fork starts from [kaatinga/mistralai-go v1.3.0](https://github.com/kaatinga/mistralai-go/tree/v1.3.0). Replace the original import path with `github.com/bencouture/mistralai-go`.
+
+`FirstText` and `Accumulate` include only visible text from mixed reasoning and text blocks. `FirstText` returns `ErrEmptyContent` for an answer without visible text.
+
 `mistralai-go` is a community-maintained Go client for the Mistral API. It is
 not an official Mistral SDK.
 
@@ -11,7 +15,7 @@ are intentionally outside the v1 scope.
 ## Install
 
 ```bash
-go get github.com/kaatinga/mistralai-go@v1.0.0
+go get github.com/bencouture/mistralai-go@v1.4.0
 ```
 
 The module requires Go 1.26.

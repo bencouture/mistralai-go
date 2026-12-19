@@ -1,3 +1,5 @@
+For the independent fork, change imports to `github.com/bencouture/mistralai-go`. The original migration guide follows.
+
 # Migrating from v0.19.0 to v1.0.0
 
 v1 intentionally has no compatibility layer. The module path remains
