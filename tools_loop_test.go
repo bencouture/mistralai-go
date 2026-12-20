@@ -3,6 +3,7 @@ package mistralai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -389,5 +390,78 @@ func TestChatCompletionWithTools_answerOnLastRound(t *testing.T) {
 	}
 	if calls != maxRounds+1 {
 		t.Fatalf("http calls = %d, want %d", calls, maxRounds+1)
+	}
+}
+
+type scriptedCompleter struct {
+	responses []ChatCompletionResponse
+	err       error
+	calls     int
+}
+
+func (s *scriptedCompleter) ChatCompletion(_ context.Context, _ ChatCompletionRequest) (ChatCompletionResponse, error) {
+	s.calls++
+	if s.err != nil {
+		return ChatCompletionResponse{}, s.err
+	}
+	if len(s.responses) == 0 {
+		return ChatCompletionResponse{}, nil
+	}
+	r := s.responses[0]
+	s.responses = s.responses[1:]
+	return r, nil
+}
+
+func TestToolLoopFailurePaths(t *testing.T) {
+	valid := ToolCall{ID: "id", Type: ToolTypeFunction, Function: FunctionCall{Name: "lookup", Arguments: `{}`}}
+	duplicate := valid
+	response := func(calls ...ToolCall) ChatCompletionResponse {
+		return ChatCompletionResponse{Choices: []ChatCompletionResponseChoice{{Message: AssistantToolCallsMessage(calls)}}}
+	}
+	sentinel := errors.New("tool failed")
+	tests := []struct {
+		name         string
+		calls        []ToolCall
+		handler      ToolHandler
+		contains     string
+		handlerCalls int
+	}{
+		{"missing id", []ToolCall{{Function: valid.Function}}, nil, "id is required", 0},
+		{"duplicate id", []ToolCall{valid, duplicate}, nil, "duplicate tool call", 0},
+		{"unknown tool", []ToolCall{{ID: "id", Function: FunctionCall{Name: "other", Arguments: `{}`}}}, nil, "unknown tool", 0},
+		{"invalid arguments", []ToolCall{{ID: "id", Function: FunctionCall{Name: "lookup", Arguments: `{`}}}, nil, "malformed arguments", 0},
+		{"handler error", []ToolCall{valid}, func(context.Context, ToolCall) (string, error) { return "", sentinel }, "tool failed", 1},
+		{"empty result", []ToolCall{valid}, func(context.Context, ToolCall) (string, error) { return "  ", nil }, "empty result", 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &scriptedCompleter{responses: []ChatCompletionResponse{response(tc.calls...)}}
+			count := 0
+			handler := func(ctx context.Context, call ToolCall) (string, error) {
+				count++
+				if tc.handler != nil {
+					return tc.handler(ctx, call)
+				}
+				return "ok", nil
+			}
+			_, err := ChatCompletionWithTools(context.Background(), client, ChatCompletionRequest{Tools: []Tool{FunctionTool("lookup", "", nil)}}, handler, 1)
+			if err == nil || !strings.Contains(err.Error(), tc.contains) || count != tc.handlerCalls || client.calls != 1 {
+				t.Fatalf("error=%v handler calls=%d client calls=%d", err, count, client.calls)
+			}
+			if tc.name == "handler error" && !errors.Is(err, sentinel) {
+				t.Fatalf("lost handler cause: %v", err)
+			}
+		})
+	}
+}
+
+func TestParallelToolsValidateWholeTurnBeforeExecution(t *testing.T) {
+	valid := ToolCall{ID: "first", Function: FunctionCall{Name: "lookup", Arguments: `{}`}}
+	invalid := ToolCall{ID: "second", Function: FunctionCall{Name: "lookup", Arguments: `{`}}
+	client := &scriptedCompleter{responses: []ChatCompletionResponse{{Choices: []ChatCompletionResponseChoice{{Message: AssistantToolCallsMessage([]ToolCall{valid, invalid})}}}}}
+	called := 0
+	_, err := ChatCompletionWithTools(context.Background(), client, ChatCompletionRequest{Tools: []Tool{FunctionTool("lookup", "", nil)}}, func(context.Context, ToolCall) (string, error) { called++; return "{}", nil }, 1)
+	if !errors.Is(err, ErrInvalidRequest) || called != 0 || client.calls != 1 {
+		t.Fatalf("error %v handler calls %d client calls %d", err, called, client.calls)
 	}
 }

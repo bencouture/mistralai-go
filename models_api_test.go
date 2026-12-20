@@ -68,3 +68,39 @@ func TestGetModel(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestModelCapabilityValues(t *testing.T) {
+	capabilities := ModelCapabilities{CompletionChat: true, FunctionCalling: true, CompletionFIM: true, FineTuning: true, Vision: true, OCR: true, Classification: true, Moderation: true, Audio: true, AudioTranscription: true, Additional: map[string]json.RawMessage{"future": json.RawMessage(`true`), "not_bool": json.RawMessage(`"true"`)}}
+	for _, name := range []ModelCapability{ModelCapabilityChat, ModelCapabilityFunctionCalling, ModelCapabilityFIM, ModelCapabilityFineTuning, ModelCapabilityVision, ModelCapabilityOCR, ModelCapabilityClassification, ModelCapabilityModeration, ModelCapabilityAudio, ModelCapabilityAudioTranscription, "future"} {
+		if !capabilities.Supports(name) {
+			t.Errorf("%s not supported", name)
+		}
+	}
+	for _, name := range []ModelCapability{"not_bool", "missing"} {
+		if capabilities.Supports(name) {
+			t.Errorf("%s unexpectedly supported", name)
+		}
+	}
+	encoded, err := json.Marshal(capabilities)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip ModelCapabilities
+	if err := json.Unmarshal(encoded, &roundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if !roundTrip.Supports("future") || !roundTrip.Supports(ModelCapabilityAudioTranscription) {
+		t.Fatalf("round trip: %+v", roundTrip)
+	}
+}
+
+func TestModelCapabilitiesInvalidValues(t *testing.T) {
+	var capabilities ModelCapabilities
+	if err := json.Unmarshal([]byte(`{"completion_chat":"yes"}`), &capabilities); err == nil {
+		t.Fatal("invalid known boolean accepted")
+	}
+	capabilities = ModelCapabilities{Additional: map[string]json.RawMessage{"future": json.RawMessage(`not-json`)}}
+	if _, err := json.Marshal(capabilities); err == nil {
+		t.Fatal("invalid extra JSON accepted")
+	}
+}

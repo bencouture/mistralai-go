@@ -232,3 +232,43 @@ func TestDecodeBatchResults_recordSizeLimit(t *testing.T) {
 		t.Fatalf("negative limit err = %v", err)
 	}
 }
+
+func TestBatchResultsFailureBoundaries(t *testing.T) {
+	sentinel := errors.New("consumer stopped")
+	if err := DecodeBatchResults[map[string]any](strings.NewReader(`{"custom_id":"x","response":{"status_code":200,"body":{}}}`), func(BatchResult[map[string]any]) error { return sentinel }); !errors.Is(err, sentinel) || !strings.Contains(err.Error(), `"x"`) {
+		t.Fatalf("consumer error: %v", err)
+	}
+	for _, line := range []string{`not-json`, `{"custom_id":"x","response":{"status_code":200,"body":"wrong"}}`} {
+		err := DecodeBatchResults[map[string]any](strings.NewReader(line), func(BatchResult[map[string]any]) error { return nil })
+		if err == nil {
+			t.Errorf("invalid line accepted: %s", line)
+		}
+	}
+	if err := DecodeBatchResultsWithOptions[any](strings.NewReader("{}"), BatchResultsOptions{MaxRecordBytes: -1}, func(BatchResult[any]) error { return nil }); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("negative limit: %v", err)
+	}
+}
+
+func TestDecodeBatchResultExactLimitsAndFinalLine(t *testing.T) {
+	line := `{"custom_id":"x","response":{"status_code":200,"body":{"n":1}}}`
+	for _, suffix := range []string{"", "\n"} {
+		t.Run("suffix="+suffix, func(t *testing.T) {
+			input := line + suffix
+			count := 0
+			err := DecodeBatchResultsWithOptions(strings.NewReader(input), BatchResultsOptions{MaxRecordBytes: int64(len(input))}, func(result BatchResult[map[string]int]) error {
+				count++
+				if result.CustomID != "x" || result.Body["n"] != 1 {
+					t.Errorf("result %+v", result)
+				}
+				return nil
+			})
+			if err != nil || count != 1 {
+				t.Fatalf("count %d error %v", count, err)
+			}
+			err = DecodeBatchResultsWithOptions(strings.NewReader(input), BatchResultsOptions{MaxRecordBytes: int64(len(input) - 1)}, func(BatchResult[map[string]int]) error { return nil })
+			if err == nil || !strings.Contains(err.Error(), "exceeds") {
+				t.Fatalf("one byte short: %v", err)
+			}
+		})
+	}
+}

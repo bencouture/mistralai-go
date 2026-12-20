@@ -3,9 +3,12 @@ package mistralai
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -344,4 +347,90 @@ func TestWaitForBatchJob(t *testing.T) {
 			t.Fatal("expected context error")
 		}
 	})
+}
+
+type batchGetterStub struct {
+	job   BatchJob
+	err   error
+	calls int
+}
+
+func (s *batchGetterStub) GetBatchJob(context.Context, string) (BatchJob, error) {
+	s.calls++
+	return s.job, s.err
+}
+
+func TestBatchEncodingAndPollingFailures(t *testing.T) {
+	cause := errors.New("write failed")
+	entries := []BatchEntry{{CustomID: "entry", Body: map[string]int{"n": 1}}}
+	if err := EncodeBatchEntries(failingWriter{cause}, entries); !errors.Is(err, cause) || !strings.Contains(err.Error(), "entry") {
+		t.Fatalf("writer error: %v", err)
+	}
+	bad := []BatchEntry{{CustomID: "bad", Body: make(chan int)}}
+	if err := EncodeBatchEntries(io.Discard, bad); err == nil || !strings.Contains(err.Error(), "bad") {
+		t.Fatalf("encoding error: %v", err)
+	}
+	reader, err := newBatchJSONLReader(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Read(make([]byte, 128)); err == nil || !strings.Contains(err.Error(), "bad") {
+		t.Fatalf("reader error: %v", err)
+	}
+	getter := &batchGetterStub{err: cause}
+	if _, err := WaitForBatchJob(context.Background(), getter, "job", time.Millisecond); !errors.Is(err, cause) || getter.calls != 1 {
+		t.Fatalf("getter error: %v calls %d", err, getter.calls)
+	}
+	getter = &batchGetterStub{job: BatchJob{Status: BatchStatusRunning}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := WaitForBatchJob(ctx, getter, "job", 0); !errors.Is(err, context.Canceled) || getter.calls != 1 {
+		t.Fatalf("cancel: %v calls %d", err, getter.calls)
+	}
+	for _, status := range []BatchStatus{BatchStatusFailed, BatchStatusTimeoutExceeded, BatchStatusCancelled} {
+		getter = &batchGetterStub{job: BatchJob{Status: status}}
+		job, err := WaitForBatchJob(context.Background(), getter, "job", time.Millisecond)
+		if err != nil || job.Status != status || getter.calls != 1 {
+			t.Fatalf("terminal %s: %+v %v", status, job, err)
+		}
+	}
+}
+
+func TestBatchAPIErrors(t *testing.T) {
+	calls := 0
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusBadRequest, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"message":"rejected"}`)), Request: req}, nil
+	})
+	client, err := NewClient("key", WithHTTPClient(&http.Client{Transport: transport}), WithMaxRetries(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	operations := []struct {
+		name string
+		run  func() error
+	}{
+		{"create", func() error {
+			_, err := client.CreateBatchJob(ctx, CreateBatchJobRequest{Endpoint: BatchEndpointChatCompletions, InputFiles: []string{"f"}})
+			return err
+		}},
+		{"list", func() error { _, err := client.ListBatchJobs(ctx, ListBatchJobsRequest{}); return err }},
+		{"get", func() error { _, err := client.GetBatchJob(ctx, "job"); return err }},
+		{"cancel", func() error { _, err := client.CancelBatchJob(ctx, "job"); return err }},
+	}
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			var apiErr *APIError
+			if err := op.run(); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+				t.Fatalf("error %v", err)
+			}
+		})
+	}
+	if calls != len(operations) {
+		t.Fatalf("calls %d", calls)
+	}
+	if _, err := client.CreateBatchJob(ctx, CreateBatchJobRequest{Endpoint: "/custom", InputFiles: []string{"f"}}); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("missing model: %v", err)
+	}
 }

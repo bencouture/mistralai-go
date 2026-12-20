@@ -142,3 +142,76 @@ data: [DONE]
 		t.Fatalf("text=%q err=%v", got, err)
 	}
 }
+
+func TestStreamProtocolCases(t *testing.T) {
+	tests := []struct {
+		name, body, text string
+		wantDone         bool
+		wantErr          string
+	}{
+		{"comments and CRLF", ": ping\r\ndata: {\"choices\":[{\"delta\":\"ok\"}]}\r\n\r\ndata: [DONE]\r\n\r\n", "ok", true, ""},
+		{"multiline data", "data: {\"choices\":\ndata: [{\"delta\":\"ok\"}]}\n\ndata: [DONE]\n\n", "ok", true, ""},
+		{"done without newline", "data: [DONE]", "", true, ""},
+		{"malformed event", "data: {bad}\n\n", "", false, "decode SSE event"},
+		{"provider string error", "data: {\"error\":\"bad\"}\n\n", "", false, "bad"},
+		{"truncated empty", "", "", false, "before [DONE]"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			body := io.NopCloser(strings.NewReader(tc.body))
+			stream := &ChatCompletionStream{body: body, reader: bufio.NewReader(body)}
+			text, _, err := stream.Accumulate()
+			if text != tc.text || stream.Completed() != tc.wantDone {
+				t.Fatalf("text %q done %v", text, stream.Completed())
+			}
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("error %v, want %q", err, tc.wantErr)
+			}
+			if err := stream.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := stream.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stream.Recv(); err == nil {
+				t.Fatal("receive after close succeeded")
+			}
+		})
+	}
+	var nilStream *ChatCompletionStream
+	if nilStream.Completed() {
+		t.Fatal("nil stream completed")
+	}
+	if err := nilStream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nilStream.Recv(); err == nil {
+		t.Fatal("nil stream received")
+	}
+}
+
+func TestChatStreamStartFailures(t *testing.T) {
+	calls := 0
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusBadRequest, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"message":"stream rejected"}`)), Request: req}, nil
+	})
+	client, err := NewClient("key", WithHTTPClient(&http.Client{Transport: transport}), WithMaxRetries(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := ChatCompletionRequest{Model: "m", Messages: []ChatMessage{TextMessage(RoleUser, "hi")}}
+	if _, err := client.ChatCompletionStream(context.Background(), ChatCompletionRequest{}); !errors.Is(err, ErrInvalidRequest) || calls != 0 {
+		t.Fatalf("validation: %v calls %d", err, calls)
+	}
+	invalidJSON := valid
+	invalidJSON.Metadata = map[string]any{"bad": make(chan int)}
+	if _, err := client.ChatCompletionStream(context.Background(), invalidJSON); err == nil || calls != 0 {
+		t.Fatalf("marshal: %v calls %d", err, calls)
+	}
+	_, err = client.ChatCompletionStream(context.Background(), valid)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || calls != 1 {
+		t.Fatalf("provider: %v calls %d", err, calls)
+	}
+}

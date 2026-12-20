@@ -20,6 +20,23 @@ go get github.com/bencouture/mistralai-go@v1.4.0
 
 The module requires Go 1.26.
 
+### langchaingo
+
+The `langchain` subpackage provides an `llms.Model` adapter for applications
+such as paperless-gpt:
+
+```go
+import "github.com/bencouture/mistralai-go/langchain"
+
+model, err := langchain.New(os.Getenv("MISTRAL_API_KEY"), "mistral-large-latest")
+```
+
+It supports system, user, assistant and tool messages; text and image inputs;
+tool calls; JSON mode; multiple choices; and streaming. Model, temperature,
+token limit, top-p, seed, stop words, penalties, metadata and tool options are
+mapped to the Mistral API. Unsupported options and content types return an error.
+Pass Mistral client options to `New` to configure the underlying HTTP client.
+
 ## Client, errors, and retries
 
 ```go

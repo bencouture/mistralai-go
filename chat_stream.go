@@ -72,6 +72,9 @@ type ChatCompletionStream struct {
 	done   bool
 }
 
+// Completed reports whether the terminating [DONE] event was received.
+func (s *ChatCompletionStream) Completed() bool { return s != nil && s.done }
+
 // ChatCompletionStream starts an SSE chat completion. Streaming is selected by
 // this method, never by changing the return type of ChatCompletion.
 func (c *Client) ChatCompletionStream(ctx context.Context, req ChatCompletionRequest) (*ChatCompletionStream, error) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -96,3 +97,135 @@ func TestOCRReturnsResponseWithCleanupError(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+func TestOCRSourceAndFailureCases(t *testing.T) {
+	calls := 0
+	status := http.StatusOK
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/v1/ocr" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		var body struct {
+			Document struct {
+				Type        string `json:"type"`
+				FileID      string `json:"file_id"`
+				DocumentURL string `json:"document_url"`
+				ImageURL    string `json:"image_url"`
+			} `json:"document"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body.Document.Type == "" {
+			t.Error("document type missing")
+		}
+		w.WriteHeader(status)
+		if status == http.StatusOK {
+			fmt.Fprint(w, `{"model":"ocr-model"}`)
+		} else {
+			fmt.Fprint(w, `{"message":"ocr failed"}`)
+		}
+	}))
+	defer server.Close()
+	client, err := NewClient("key", WithBaseURL(server.URL), WithMaxRetries(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, source := range []OCRSource{UploadedFile{FileID: "f"}, DocumentURL{URL: "https://example.com/doc"}, ImageURL{URL: "https://example.com/image"}} {
+		result, err := client.OCR(ctx, OCRRequest{Source: source})
+		if err != nil || result.Model != "ocr-model" {
+			t.Fatalf("source %T: %+v %v", source, result, err)
+		}
+	}
+	negative := -1
+	for _, req := range []OCRRequest{{}, {Source: UploadedFile{}}, {Source: DocumentURL{}}, {Source: ImageURL{}}, {Source: LocalFile{}}, {Source: LocalFile{Name: "file"}}, {Source: UploadedFile{FileID: "f"}, ImageLimit: &negative}, {Source: UploadedFile{FileID: "f"}, ImageMinSize: &negative}, {Source: UploadedFile{FileID: "f"}, DocumentAnnotationPrompt: "extract"}} {
+		before := calls
+		if _, err := client.OCR(ctx, req); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("request %+v: %v", req, err)
+		}
+		if calls != before {
+			t.Error("invalid request reached server")
+		}
+	}
+	status = http.StatusBadRequest
+	if _, err := client.OCR(ctx, OCRRequest{Source: ImageURL{URL: "https://example.com/image"}}); err == nil {
+		t.Error("OCR API failure ignored")
+	}
+}
+
+func TestOCRPrimaryAndCleanupErrors(t *testing.T) {
+	var deleted bool
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		status := http.StatusOK
+		body := `{"id":"temporary"}`
+		switch {
+		case req.Method == http.MethodPost && req.URL.Path == "/v1/files":
+		case req.Method == http.MethodPost && req.URL.Path == "/v1/ocr":
+			status = http.StatusBadRequest
+			body = `{"message":"ocr failed"}`
+		case req.Method == http.MethodDelete && req.URL.Path == "/v1/files/temporary":
+			deleted = true
+			status = http.StatusBadRequest
+			body = `{"message":"cleanup failed"}`
+		default:
+			t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
+			status = http.StatusNotFound
+		}
+		if req.Body != nil {
+			_, _ = io.Copy(io.Discard, req.Body)
+			_ = req.Body.Close()
+		}
+		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})
+	client, err := NewClient("key", WithHTTPClient(&http.Client{Transport: transport}), WithMaxRetries(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.OCR(context.Background(), OCRRequest{Source: LocalFile{Name: "document.pdf", Reader: strings.NewReader("pdf")}})
+	var cleanup *OCRCleanupError
+	var apiErr *APIError
+	if !deleted || !errors.As(err, &cleanup) || cleanup.FileID != "temporary" || !errors.As(err, &apiErr) || !strings.Contains(err.Error(), "ocr failed") || !strings.Contains(err.Error(), "cleanup failed") {
+		t.Fatalf("deleted %v error %v", deleted, err)
+	}
+	if !errors.As(cleanup, &apiErr) {
+		t.Fatalf("cleanup cause missing: %v", cleanup)
+	}
+}
+
+func TestOCRCleanupSurvivesCallerCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	deleted := false
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Body != nil {
+			_, _ = io.Copy(io.Discard, req.Body)
+			_ = req.Body.Close()
+		}
+		body := `{}`
+		switch {
+		case req.Method == http.MethodPost && req.URL.Path == "/v1/files":
+			body = `{"id":"temporary"}`
+		case req.Method == http.MethodPost && req.URL.Path == "/v1/ocr":
+			cancel()
+			return nil, context.Canceled
+		case req.Method == http.MethodDelete && req.URL.Path == "/v1/files/temporary":
+			deleted = true
+			if err := req.Context().Err(); err != nil {
+				t.Errorf("cleanup context cancelled: %v", err)
+			}
+		default:
+			t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})
+	client, err := NewClient("key", WithHTTPClient(&http.Client{Transport: transport}), WithMaxRetries(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.OCR(ctx, OCRRequest{Source: LocalFile{Name: "doc", Reader: strings.NewReader("body")}})
+	if !errors.Is(err, context.Canceled) || !deleted {
+		t.Fatalf("error %v deleted %v", err, deleted)
+	}
+}

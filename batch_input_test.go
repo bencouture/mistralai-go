@@ -261,3 +261,7 @@ func TestBuildBatchInputJSONL_oneObjectPerLine(t *testing.T) {
 		t.Errorf("newline count = %d, want 2", got)
 	}
 }
+
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
