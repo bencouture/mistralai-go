@@ -109,7 +109,7 @@ jobs:
           cp "$RUNNER_TEMP/mistral-review/baseline.txt" .github/mistral-release-notes.txt
           printf '\n## Release notes\n\n' >> "$RUNNER_TEMP/mistral-review/report.md"
           grep '^Source: https://docs.mistral.ai/resources/release-notes/' "$RUNNER_TEMP/mistral-review/notes.md" >> "$RUNNER_TEMP/mistral-review/report.md"
-      - uses: peter-evans/create-pull-request@v7
+      - uses: peter-evans/create-pull-request@v8
         with:
           branch: automation/mistral-releases
           commit-message: 'Review Mistral release notes'
