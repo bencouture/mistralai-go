@@ -193,3 +193,94 @@ func TestFirstTextReasoning(t *testing.T) {
 		}
 	}
 }
+
+func TestContentPartValidation(t *testing.T) {
+	valid := []ChatMessageContentPart{TextPart("hello"), FilePart("file"), DocumentURLPart("https://example.com/doc"), ImageURLPart("https://example.com/image")}
+	for _, part := range valid {
+		t.Run(part.Type, func(t *testing.T) {
+			request := ChatCompletionRequest{Model: "m", Messages: []ChatMessage{MultipartMessage(RoleUser, part)}}
+			if err := request.validate(); err != nil {
+				t.Fatalf("valid part: %v", err)
+			}
+			bad := part
+			switch part.Type {
+			case ContentPartText:
+				bad.Text = ""
+			case ContentPartFile:
+				bad.FileID = ""
+			case ContentPartDocumentURL:
+				bad.DocumentURL = ""
+			case ContentPartImageURL:
+				bad.ImageURL = ""
+			}
+			request.Messages[0].Content = []ChatMessageContentPart{bad}
+			if !errors.Is(request.validate(), ErrInvalidRequest) {
+				t.Fatal("missing value accepted")
+			}
+			bad = part
+			if part.Type == ContentPartText {
+				bad.FileID = "extra"
+			} else {
+				bad.Text = "extra"
+			}
+			request.Messages[0].Content = []ChatMessageContentPart{bad}
+			if !errors.Is(request.validate(), ErrInvalidRequest) {
+				t.Fatal("conflicting fields accepted")
+			}
+		})
+	}
+	request := ChatCompletionRequest{Model: "m", Messages: []ChatMessage{MultipartMessage(RoleUser, ChatMessageContentPart{Type: "unknown"})}}
+	if !errors.Is(request.validate(), ErrInvalidRequest) {
+		t.Fatal("unknown part accepted")
+	}
+}
+
+func FuzzChatMessageJSON(f *testing.F) {
+	for _, seed := range []string{`{"role":"user","content":"hello"}`, `{"role":"user","content":[{"type":"text","text":"hello"}]}`, `{"role":"assistant","content":null}`, `{"content":123}`} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, input string) {
+		var message ChatMessage
+		if json.Unmarshal([]byte(input), &message) != nil {
+			return
+		}
+		encoded, err := json.Marshal(message)
+		if err != nil {
+			t.Fatalf("marshal parsed message: %v", err)
+		}
+		var again ChatMessage
+		if err := json.Unmarshal(encoded, &again); err != nil {
+			t.Fatalf("reparse %s: %v", encoded, err)
+		}
+	})
+}
+
+func TestChatRequestValidationPaths(t *testing.T) {
+	call := ToolCall{ID: "id", Function: FunctionCall{Name: "lookup", Arguments: `{}`}}
+	tests := []struct {
+		name    string
+		request ChatCompletionRequest
+		valid   bool
+	}{
+		{"missing model", ChatCompletionRequest{Messages: []ChatMessage{TextMessage(RoleUser, "hi")}}, false},
+		{"missing messages", ChatCompletionRequest{Model: "m"}, false},
+		{"missing role", ChatCompletionRequest{Model: "m", Messages: []ChatMessage{{Content: "hi"}}}, false},
+		{"empty text", ChatCompletionRequest{Model: "m", Messages: []ChatMessage{TextMessage(RoleUser, "")}}, false},
+		{"empty typed text", ChatCompletionRequest{Model: "m", Messages: []ChatMessage{{Role: RoleUser, Content: TextContent("")}}}, false},
+		{"empty parts", ChatCompletionRequest{Model: "m", Messages: []ChatMessage{{Role: RoleUser, Content: []ChatMessageContentPart{}}}}, false},
+		{"nil user content", ChatCompletionRequest{Model: "m", Messages: []ChatMessage{{Role: RoleUser}}}, false},
+		{"unsupported content", ChatCompletionRequest{Model: "m", Messages: []ChatMessage{{Role: RoleUser, Content: 42}}}, false},
+		{"assistant nil with call", ChatCompletionRequest{Model: "m", Messages: []ChatMessage{{Role: RoleAssistant, ToolCalls: []ToolCall{call}}}}, true},
+		{"assistant empty with call", ChatCompletionRequest{Model: "m", Messages: []ChatMessage{{Role: RoleAssistant, Content: TextContent(""), ToolCalls: []ToolCall{call}}}}, true},
+		{"invalid tool", ChatCompletionRequest{Model: "m", Messages: []ChatMessage{TextMessage(RoleUser, "hi")}, Tools: []Tool{{}}}, false},
+		{"duplicate tools", ChatCompletionRequest{Model: "m", Messages: []ChatMessage{TextMessage(RoleUser, "hi")}, Tools: []Tool{FunctionTool("same", "", nil), FunctionTool("same", "", nil)}}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.request.validate()
+			if tc.valid && err != nil || !tc.valid && !errors.Is(err, ErrInvalidRequest) {
+				t.Fatalf("validation: %v", err)
+			}
+		})
+	}
+}

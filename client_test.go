@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOCR_uploadAndOCR(t *testing.T) {
@@ -445,4 +446,28 @@ type uploadFileResponse struct {
 	Bytes    int64  `json:"bytes"`
 	Filename string `json:"filename"`
 	Purpose  string `json:"purpose"`
+}
+
+func TestNewClientRejectsInvalidConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		option ClientOption
+	}{
+		{"relative URL", WithBaseURL("/v1")}, {"malformed URL", WithBaseURL("://bad")},
+		{"zero attempts", WithRetryPolicy(RetryPolicy{})},
+		{"negative delay", WithRetryPolicy(RetryPolicy{MaxAttempts: 1, InitialDelay: -1})},
+		{"max delay below initial", WithRetryPolicy(RetryPolicy{MaxAttempts: 1, InitialDelay: time.Second, MaxDelay: time.Millisecond})},
+		{"negative jitter", WithRetryPolicy(RetryPolicy{MaxAttempts: 1, Jitter: -0.1})},
+		{"jitter above one", WithRetryPolicy(RetryPolicy{MaxAttempts: 1, Jitter: 1.1})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NewClient("key", tc.option); !errors.Is(err, ErrInvalidRequest) {
+				t.Fatalf("error %v", err)
+			}
+		})
+	}
+	client, err := NewClient(" key ", WithMaxRetries(-1))
+	if err != nil || client.retryPolicy.MaxAttempts != 1 || client.apiKey != "key" {
+		t.Fatalf("client %+v error %v", client, err)
+	}
 }

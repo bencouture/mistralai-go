@@ -318,3 +318,94 @@ func TestPathID_rejectsPathSegments(t *testing.T) {
 		t.Fatalf("requests = %d, want 0 — nothing should reach the server", requests)
 	}
 }
+
+type observedBody struct {
+	reader io.Reader
+	closed bool
+}
+
+func (b *observedBody) Read(p []byte) (int, error) { return b.reader.Read(p) }
+
+func (b *observedBody) Close() error { b.closed = true; return nil }
+
+func TestTransportFailuresRespectRetrySafety(t *testing.T) {
+	cause := errors.New("network failed")
+	for _, tc := range []struct {
+		name        string
+		read        bool
+		bodyFailure bool
+		wantCalls   int
+	}{
+		{"read retries transport", true, false, 3},
+		{"paid request does not retry transport", false, false, 1},
+		{"read retries body error", true, true, 3},
+		{"paid request does not retry body error", false, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			var bodies []*observedBody
+			transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				if !tc.bodyFailure {
+					return nil, cause
+				}
+				body := &observedBody{reader: errorReader{cause}}
+				bodies = append(bodies, body)
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}, nil
+			})
+			client, err := NewClient("key", WithHTTPClient(&http.Client{Transport: transport}), WithRetryPolicy(RetryPolicy{MaxAttempts: 3}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.read {
+				_, err = client.ListModels(context.Background())
+			} else {
+				_, err = client.ChatCompletion(context.Background(), ChatCompletionRequest{Model: "m", Messages: []ChatMessage{TextMessage(RoleUser, "hi")}})
+			}
+			if !errors.Is(err, cause) || calls != tc.wantCalls {
+				t.Fatalf("error %v calls %d", err, calls)
+			}
+			for _, body := range bodies {
+				if !body.closed {
+					t.Error("response body not closed")
+				}
+			}
+		})
+	}
+}
+
+func TestReadAndPaidEndpointFailures(t *testing.T) {
+	calls := 0
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{"X-Request-Id": []string{"req-1"}}, Body: io.NopCloser(strings.NewReader(`{"message":"denied"}`)), Request: req}, nil
+	})
+	client, err := NewClient("key", WithHTTPClient(&http.Client{Transport: transport}), WithRetryPolicy(RetryPolicy{MaxAttempts: 3}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{"classification", func() error {
+			_, err := client.Classify(ctx, ClassificationRequest{Model: "m", Input: []string{"text"}})
+			return err
+		}},
+		{"embedding", func() error {
+			_, err := client.Embeddings(ctx, EmbeddingRequest{Model: "m", Input: []string{"text"}})
+			return err
+		}},
+		{"list files", func() error { _, err := client.ListFiles(ctx, ListFilesRequest{}); return err }},
+		{"get model", func() error { _, err := client.GetModel(ctx, "model"); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := calls
+			var apiErr *APIError
+			if err := tc.run(); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnauthorized || apiErr.RequestID != "req-1" || calls != before+1 {
+				t.Fatalf("error %v calls %d", err, calls-before)
+			}
+		})
+	}
+}

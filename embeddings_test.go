@@ -292,3 +292,108 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 	}
 	return b
 }
+
+func TestEmbeddingDecoderCases(t *testing.T) {
+	tests := []struct {
+		name   string
+		raw    string
+		decode func(EmbeddingData) (any, error)
+		want   any
+		bad    bool
+	}{
+		{"float64 array", `[1.25,-2]`, func(d EmbeddingData) (any, error) { return d.Float64s() }, []float64{1.25, -2}, false},
+		{"float64 base64", `"AACAPwAAAMA="`, func(d EmbeddingData) (any, error) { return d.Float64s() }, []float64{1, -2}, false},
+		{"float64 bad base64", `"%%%"`, func(d EmbeddingData) (any, error) { return d.Float64s() }, nil, true},
+		{"int8 array", `[-128,127]`, func(d EmbeddingData) (any, error) { return d.Int8s() }, []int8{-128, 127}, false},
+		{"int8 base64", `"gH8="`, func(d EmbeddingData) (any, error) { return d.Int8s() }, []int8{-128, 127}, false},
+		{"int8 malformed", `"%%%"`, func(d EmbeddingData) (any, error) { return d.Int8s() }, nil, true},
+		{"uint8 array", `[0,255]`, func(d EmbeddingData) (any, error) { return d.Uint8s() }, []uint8{0, 255}, false},
+		{"uint8 base64", `"AP8="`, func(d EmbeddingData) (any, error) { return d.Uint8s() }, []uint8{0, 255}, false},
+		{"uint8 malformed", `"%%%"`, func(d EmbeddingData) (any, error) { return d.Uint8s() }, nil, true},
+		{"binary", `"AP8="`, func(d EmbeddingData) (any, error) { return d.Binary() }, []byte{0, 255}, false},
+		{"ubinary", `"AP8="`, func(d EmbeddingData) (any, error) { return d.UBinary() }, []byte{0, 255}, false},
+		{"binary malformed", `"%%%"`, func(d EmbeddingData) (any, error) { return d.Binary() }, nil, true},
+		{"float invalid type", `{}`, func(d EmbeddingData) (any, error) { return d.Float32s() }, nil, true},
+		{"int invalid type", `{}`, func(d EmbeddingData) (any, error) { return d.Int8s() }, nil, true},
+		{"uint invalid type", `{}`, func(d EmbeddingData) (any, error) { return d.Uint8s() }, nil, true},
+		{"binary empty", ``, func(d EmbeddingData) (any, error) { return d.Binary() }, nil, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.decode(EmbeddingData{Embedding: json.RawMessage(tc.raw)})
+			if tc.bad {
+				if err == nil {
+					t.Fatalf("expected error, got %v", got)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestEmbeddingVectorTypesAndOrdering(t *testing.T) {
+	data := []EmbeddingData{{Index: 1, Embedding: json.RawMessage(`"/w=="`)}, {Index: 0, Embedding: json.RawMessage(`"AA=="`)}}
+	for _, tc := range []struct {
+		name   string
+		dtype  EmbeddingDType
+		decode func(EmbeddingResponse) (any, error)
+	}{
+		{"uint8", OutputDTypeUint8, func(r EmbeddingResponse) (any, error) { return r.Uint8Vectors() }},
+		{"binary", OutputDTypeBinary, func(r EmbeddingResponse) (any, error) { return r.BinaryVectors() }},
+		{"ubinary", OutputDTypeUBinary, func(r EmbeddingResponse) (any, error) { return r.UBinaryVectors() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.decode(EmbeddingResponse{OutputDType: tc.dtype, Data: data})
+			if err != nil || !reflect.DeepEqual(got, [][]byte{{0}, {255}}) {
+				t.Fatalf("got %v, %v", got, err)
+			}
+			_, err = tc.decode(EmbeddingResponse{OutputDType: OutputDTypeFloat, Data: data})
+			var mismatch *ErrEmbeddingType
+			if !errors.As(err, &mismatch) || mismatch.Want != tc.dtype || mismatch.Got != OutputDTypeFloat || mismatch.Error() == "" {
+				t.Fatalf("dtype error: %v", err)
+			}
+			_, err = tc.decode(EmbeddingResponse{OutputDType: tc.dtype, Data: []EmbeddingData{{Index: 0, Embedding: json.RawMessage(`"%%%"`)}}})
+			if err == nil {
+				t.Fatal("malformed data accepted")
+			}
+		})
+	}
+}
+
+func TestEmbeddingVectorFailurePaths(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		response EmbeddingResponse
+		contains string
+	}{
+		{"empty", EmbeddingResponse{}, "no data"},
+		{"negative index", EmbeddingResponse{Data: []EmbeddingData{{Index: -1}}}, "out of range"},
+		{"large index", EmbeddingResponse{Data: []EmbeddingData{{Index: 1}}}, "out of range"},
+		{"duplicate", EmbeddingResponse{Data: []EmbeddingData{{Index: 0, Embedding: json.RawMessage(`[1]`)}, {Index: 0, Embedding: json.RawMessage(`[2]`)}}}, "duplicate"},
+		{"invalid element", EmbeddingResponse{Data: []EmbeddingData{{Index: 0, Embedding: json.RawMessage(`{}`)}}}, "index 0"},
+		{"invalid float byte length", EmbeddingResponse{Data: []EmbeddingData{{Index: 0, Embedding: json.RawMessage(`"AA=="`)}}}, "multiple of 4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := tc.response.Float32Vectors(); err == nil || !strings.Contains(err.Error(), tc.contains) {
+				t.Fatalf("error %v", err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{"float32 dtype", func() error { _, err := (EmbeddingResponse{OutputDType: OutputDTypeInt8}).Float32Vectors(); return err }},
+		{"int8 dtype", func() error { _, err := (EmbeddingResponse{OutputDType: OutputDTypeFloat}).Int8Vectors(); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mismatch *ErrEmbeddingType
+			if err := tc.run(); !errors.As(err, &mismatch) {
+				t.Fatalf("error %v", err)
+			}
+		})
+	}
+}
