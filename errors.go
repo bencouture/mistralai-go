@@ -51,7 +51,7 @@ func (e *APIError) Error() string {
 	if msg == "" {
 		msg = http.StatusText(e.StatusCode)
 	}
-	return fmt.Sprintf("mistral: api status %d: %s", e.StatusCode, msg)
+	return fmt.Sprintf("mistral: api status code: %d: %s", e.StatusCode, msg)
 }
 
 // Retryable reports whether the client retries this status (429 and 5xx).

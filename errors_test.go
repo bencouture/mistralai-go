@@ -6,6 +6,13 @@ import (
 	"testing"
 )
 
+func TestAPIErrorStatusFormat(t *testing.T) {
+	err := &APIError{StatusCode: 429}
+	if !strings.Contains(err.Error(), "status code: 429") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestAPIErrorFallbackShapes(t *testing.T) {
 	tests := []struct{ name, body, want string }{
 		{"plain text", "bad gateway", "bad gateway"},
