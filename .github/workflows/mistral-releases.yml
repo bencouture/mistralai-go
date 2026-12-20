@@ -21,7 +21,7 @@ jobs:
     outputs:
       new: ${{ steps.releases.outputs.new }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Wait for the previous review
@@ -94,7 +94,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
       - uses: actions/download-artifact@v4
