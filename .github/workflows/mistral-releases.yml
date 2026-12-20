@@ -79,7 +79,7 @@ jobs:
           cp "$RUNNER_TEMP/mistral-baseline.txt" "$RUNNER_TEMP/mistral-review/baseline.txt"
           cp "$RUNNER_TEMP/mistral-notes.md" "$RUNNER_TEMP/mistral-review/notes.md"
           printf '## Automated assessment\n\n%s\n\nTest result: %s\n' "$REPORT" "$TEST_RESULT" > "$RUNNER_TEMP/mistral-review/report.md"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.releases.outputs.new == 'true'
         with:
           name: mistral-review
